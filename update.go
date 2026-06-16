@@ -1,16 +1,25 @@
 package main
 
 import (
+	"strings"
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// Init has no startup command; the file is already parsed in main before the
-// program starts.
+// Init has no startup command; the file is parsed in main before the program
+// starts.
 func (m Model) Init() tea.Cmd { return nil }
 
-// Update handles resize, quitting, focus movement, list navigation, and (new in
-// Phase 1) applying a filter with Enter. Everything here is read-only — no task
-// mutations or file writes until Phase 2.
+// savedMsg reports the result of an atomic writeback.
+type savedMsg struct{ err error }
+
+// clearStatusMsg auto-dismisses the transient save indicator. seq guards against
+// a stale timer wiping a newer status.
+type clearStatusMsg struct{ seq int }
+
+// Update routes messages. Resize and save results are handled regardless of
+// mode; key handling branches on whether the inline editor is open.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
@@ -20,41 +29,103 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ready = true
 		return m, nil
 
-	case tea.KeyMsg:
-		switch msg.String() {
-
-		case "q", "ctrl+c":
-			return m, tea.Quit
-
-		case "tab":
-			m.focus = (m.focus + 1) % focusCount
-		case "shift+tab":
-			m.focus = (m.focus - 1 + focusCount) % focusCount
-
-		case "l":
-			if m.focus < focusCount-1 {
-				m.focus++
-			}
-		case "h":
-			if m.focus > 0 {
-				m.focus--
-			}
-
-		case "j", "down":
-			m.moveCursor(1)
-		case "k", "up":
-			m.moveCursor(-1)
-
-		case "enter", " ":
-			m.applyFocusedFilter()
+	case savedMsg:
+		m.statusSeq++
+		seq := m.statusSeq
+		if msg.err != nil {
+			m.status, m.statusErr = "save failed: "+msg.err.Error(), true
+		} else {
+			m.status, m.statusErr = "saved", false
 		}
+		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+			return clearStatusMsg{seq: seq}
+		})
+
+	case clearStatusMsg:
+		if msg.seq == m.statusSeq {
+			m.status, m.statusErr = "", false
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		if m.mode == ModeEdit {
+			return m.handleEditKey(msg)
+		}
+		return m.handleNormalKey(msg)
 	}
 
 	return m, nil
 }
 
-// moveCursor advances the focused pane's cursor by delta, clamping at the list
-// bounds. In the Filters pane it skips non-selectable divider rows.
+// ---- NORMAL mode ------------------------------------------------------------
+
+func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+
+	case "q", "ctrl+c":
+		return m, tea.Quit
+
+	case "tab":
+		m.focus = (m.focus + 1) % focusCount
+	case "shift+tab":
+		m.focus = (m.focus - 1 + focusCount) % focusCount
+	case "l":
+		if m.focus < focusCount-1 {
+			m.focus++
+		}
+	case "h":
+		if m.focus > 0 {
+			m.focus--
+		}
+
+	case "j", "down":
+		m.moveCursor(1)
+	case "k", "up":
+		m.moveCursor(-1)
+
+	case "enter":
+		if m.focus == FocusFilters {
+			m.applyFocusedFilter()
+		}
+
+	// --- mutations (Tasks pane) ---
+	case "x":
+		return m.mutateSelected(func(t *Task) { t.toggleDone(time.Now()) })
+	case "+", "=": // '=' is the unshifted '+' on most layouts
+		return m.mutateSelected((*Task).raisePriority)
+	case "-", "_":
+		return m.mutateSelected((*Task).lowerPriority)
+
+	// --- inline editor ---
+	case "e":
+		m.beginEditExisting()
+	case "n":
+		m.beginEditNew()
+	}
+
+	return m, nil
+}
+
+// mutateSelected applies fn to the task under the Tasks cursor (when focused),
+// keeps the cursor on that task across any re-sort, and persists.
+func (m Model) mutateSelected(fn func(*Task)) (tea.Model, tea.Cmd) {
+	if m.focus != FocusTasks {
+		return m, nil
+	}
+	sel, ok := m.selectedTask()
+	if !ok {
+		return m, nil
+	}
+	t := m.taskByID(sel.id)
+	if t == nil {
+		return m, nil
+	}
+	fn(t)
+	m.cursorToID(sel.id)
+	m.clampCursors()
+	return m, m.persistCmd()
+}
+
 func (m *Model) moveCursor(delta int) {
 	switch m.focus {
 	case FocusFilters:
@@ -70,34 +141,162 @@ func (m *Model) moveCursor(delta int) {
 				return
 			}
 		}
-
 	case FocusTasks:
-		n := len(m.visibleTasks())
 		i := m.taskCursor + delta
-		if i >= 0 && i < n {
+		if i >= 0 && i < len(m.visibleTasks()) {
 			m.taskCursor = i
 		}
-
-	// Schedule (placeholder until Phase 3) and Details have no cursor yet.
-	default:
 	}
 }
 
-// applyFocusedFilter sets the active filter from the highlighted Filters row.
-// It only does anything when the Filters pane is focused.
 func (m *Model) applyFocusedFilter() {
-	if m.focus != FocusFilters {
-		return
-	}
 	rows := m.filterRows()
 	if m.filterCursor < 0 || m.filterCursor >= len(rows) {
 		return
 	}
-	row := rows[m.filterCursor]
-	if !row.selectable {
+	if row := rows[m.filterCursor]; row.selectable {
+		m.active = row.item
+		m.taskCursor = 0
+		m.clampCursors()
+	}
+}
+
+// ---- inline editor ----------------------------------------------------------
+
+func (m *Model) beginEditExisting() {
+	if m.focus != FocusTasks {
 		return
 	}
-	m.active = row.item
-	m.taskCursor = 0
+	sel, ok := m.selectedTask()
+	if !ok {
+		return
+	}
+	t := m.taskByID(sel.id)
+	if t == nil {
+		return
+	}
+	m.mode = ModeEdit
+	m.editing = editExisting
+	m.editID = sel.id
+	m.input = serializeTask(*t) // current line (verbatim if clean)
+	m.inputCursor = len([]rune(m.input))
+}
+
+func (m *Model) beginEditNew() {
+	m.mode = ModeEdit
+	m.editing = editNew
+	m.editID = 0
+	m.input = ""
+	m.inputCursor = 0
+}
+
+func (m *Model) resetEditor() {
+	m.mode = ModeNormal
+	m.editing = editNone
+	m.editID = 0
+	m.input = ""
+	m.inputCursor = 0
+}
+
+// handleEditKey drives the inline line editor: caret movement, insertion,
+// deletion, commit (Enter), and cancel (Esc).
+func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	runes := []rune(m.input)
+	switch msg.Type {
+
+	case tea.KeyEsc:
+		m.resetEditor()
+
+	case tea.KeyEnter:
+		return m.commitEdit()
+
+	case tea.KeyLeft:
+		if m.inputCursor > 0 {
+			m.inputCursor--
+		}
+	case tea.KeyRight:
+		if m.inputCursor < len(runes) {
+			m.inputCursor++
+		}
+	case tea.KeyHome, tea.KeyCtrlA:
+		m.inputCursor = 0
+	case tea.KeyEnd, tea.KeyCtrlE:
+		m.inputCursor = len(runes)
+
+	case tea.KeyBackspace:
+		if m.inputCursor > 0 {
+			runes = append(runes[:m.inputCursor-1], runes[m.inputCursor:]...)
+			m.input = string(runes)
+			m.inputCursor--
+		}
+	case tea.KeyDelete:
+		if m.inputCursor < len(runes) {
+			runes = append(runes[:m.inputCursor], runes[m.inputCursor+1:]...)
+			m.input = string(runes)
+		}
+
+	case tea.KeySpace:
+		m.insertRunes([]rune{' '})
+	case tea.KeyRunes:
+		m.insertRunes(msg.Runes)
+	}
+
+	return m, nil
+}
+
+func (m *Model) insertRunes(ins []rune) {
+	runes := []rune(m.input)
+	out := make([]rune, 0, len(runes)+len(ins))
+	out = append(out, runes[:m.inputCursor]...)
+	out = append(out, ins...)
+	out = append(out, runes[m.inputCursor:]...)
+	m.input = string(out)
+	m.inputCursor += len(ins)
+}
+
+// commitEdit applies the buffer. An empty buffer cancels (no empty task is
+// created and an existing task is left untouched). Manually entered text is kept
+// verbatim (dirty=false) so the user's exact line is what lands on disk.
+func (m Model) commitEdit() (tea.Model, tea.Cmd) {
+	text := strings.TrimSpace(m.input)
+	if text == "" {
+		m.resetEditor()
+		return m, nil
+	}
+
+	switch m.editing {
+	case editExisting:
+		if t := m.taskByID(m.editID); t != nil {
+			nt := ParseLine(text, t.LineNumber)
+			nt.id = t.id
+			*t = nt
+			m.cursorToID(t.id)
+		}
+	case editNew:
+		nt := ParseLine(text, len(m.tasks)+1)
+		nt.id = m.nextID
+		m.nextID++
+		m.tasks = append(m.tasks, nt)
+		m.focus = FocusTasks
+		m.active = FilterItem{Kind: FilterAll} // ensure the new task is visible
+		m.cursorToID(nt.id)
+	}
+
+	m.resetEditor()
 	m.clampCursors()
+	return m, m.persistCmd()
+}
+
+// persistCmd snapshots the current tasks into file content and writes it
+// atomically off the UI path.
+func (m Model) persistCmd() tea.Cmd {
+	content := SerializeTasks(m.tasks)
+	path := m.todoPath
+	return func() tea.Msg {
+		return savedMsg{err: WriteTodo(path, content)}
+	}
 }

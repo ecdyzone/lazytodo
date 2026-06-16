@@ -63,12 +63,55 @@ func (m Model) View() string {
 
 	header := m.renderHeader()
 	footer := m.renderFooter()
-	bodyHeight := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
+
+	var inputBar string
+	extra := 0
+	if m.mode == ModeEdit {
+		inputBar = m.renderInput()
+		extra = lipgloss.Height(inputBar)
+	}
+
+	bodyHeight := m.height - lipgloss.Height(header) - lipgloss.Height(footer) - extra
 	if bodyHeight < vBorder+1 {
 		bodyHeight = vBorder + 1
 	}
 	body := m.renderBody(bodyHeight)
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+
+	sections := []string{header, body}
+	if m.mode == ModeEdit {
+		sections = append(sections, inputBar)
+	}
+	sections = append(sections, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, sections...)
+}
+
+// renderInput draws the single-line inline editor with a visible caret.
+func (m Model) renderInput() string {
+	label := "  new ▸ "
+	if m.editing == editExisting {
+		label = " edit ▸ "
+	}
+
+	runes := []rune(m.input)
+	cur := m.inputCursor
+	if cur > len(runes) {
+		cur = len(runes)
+	}
+	before := string(runes[:cur])
+	after := string(runes[cur:])
+
+	caret := lipgloss.NewStyle().Reverse(true).Render(" ")
+	if after != "" {
+		caret = lipgloss.NewStyle().Reverse(true).Render(string([]rune(after)[0]))
+		after = string([]rune(after)[1:])
+	}
+
+	labelStyled := lipgloss.NewStyle().Foreground(colSelFg).Background(colBorderFocus).Bold(true).Render(label)
+	line := labelStyled + before + caret + after
+
+	return lipgloss.NewStyle().
+		Width(m.width).Background(colBarBg).
+		Render(truncate(line, m.width))
 }
 
 // renderHeader shows the app name, file path, live task count, and active
@@ -96,12 +139,30 @@ func (m Model) renderHeader() string {
 }
 
 func (m Model) renderFooter() string {
-	line1 := " [j/k] nav   [Tab] pane   [h/l] focus   [enter] apply filter   [q] quit"
-	line2 := " Phase 1 — read-only: parse & render todo.txt"
-	style := lipgloss.NewStyle().Width(m.width).Foreground(colDim)
+	var line1 string
+	switch m.mode {
+	case ModeEdit:
+		line1 = " [enter] save   [esc] cancel   [←/→] move   [⌫] delete"
+	default:
+		line1 = " [j/k] nav  [x] done  [+/-] prio  [e] edit  [n] new  [enter] filter  [Tab] pane  [q] quit"
+	}
+
+	// Second line: transient save status when present, else the phase hint.
+	line2 := " Phase 2 — mutate & save todo.txt"
+	line2Style := lipgloss.NewStyle().Width(m.width).Foreground(colDim)
+	if m.status != "" {
+		color := colActive
+		if m.statusErr {
+			color = lipgloss.Color("203") // red
+		}
+		line2 = " ● " + m.status
+		line2Style = lipgloss.NewStyle().Width(m.width).Foreground(color)
+	}
+
+	hintStyle := lipgloss.NewStyle().Width(m.width).Foreground(colDim)
 	return lipgloss.JoinVertical(lipgloss.Left,
-		style.Render(truncate(line1, m.width)),
-		style.Render(truncate(line2, m.width)),
+		hintStyle.Render(truncate(line1, m.width)),
+		line2Style.Render(truncate(line2, m.width)),
 	)
 }
 

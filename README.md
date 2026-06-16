@@ -1,43 +1,53 @@
-# LazyTodo — Phases 0–1
+# LazyTodo — Phases 0–2
 
 A LazyGit-style TUI for `todo.txt`, built with Bubble Tea + Lip Gloss.
 
-- **Phase 0** — the 4-pane scaffold (layout, borders, focus cycling, resize).
-- **Phase 1** — *(current)* a non-destructive `todo.txt` parser feeding the
-  Filters, Tasks, and Details panes, with live filtering. **Read-only**: the
-  file is parsed and rendered but never written. Mutations land in Phase 2; the
-  Today pane is a placeholder until the Phase 3 scheduler.
+- **Phase 0** — 4-pane scaffold (layout, borders, focus cycling, resize).
+- **Phase 1** — non-destructive `todo.txt` parser feeding the Filters, Tasks,
+  and Details panes, with live filtering (read-only).
+- **Phase 2** — *(current)* task mutations with atomic writeback. The app now
+  edits `todo.txt`. The Today pane remains a placeholder until the Phase 3
+  scheduler.
 
 ## What works now
 
-- **Parser** (`parser.go`) — handles completion marker, priority, completion +
-  creation dates, projects (`+x`), contexts (`@x`), and `key:value` pairs. Every
-  `Task` keeps its exact `OriginalLine` so future writebacks stay faithful. A
-  missing file is treated as an empty list, not an error.
-- **Tasks pane** — filtered + sorted view: incomplete before complete, then by
-  priority (A→Z, unprioritized last). Priority/status column, a `[n]` tag-count
-  badge, completed tasks dimmed and struck through.
-- **Filters pane** — `All` plus auto-derived `PROJ` and `CTX` sections. `●`
-  marks the active filter. Press `Enter` (or `Space`) to apply the highlighted
-  filter; the Tasks pane and header update immediately.
-- **Details pane** — metadata for the selected task: description (word-wrapped),
-  status, priority, dates, projects, contexts.
-- **Navigation** — `j`/`k` within a pane, `Tab`/`Shift+Tab` and `h`/`l` between
-  panes, `q` to quit. Layout reflows to any terminal size (verified 45×14 up to
-  120×30).
+**Mutations (Tasks pane, `NORMAL` mode)**
+
+- `x` — toggle completion. Completing stamps today's date; reopening clears it.
+- `+` / `-` — raise / lower priority. `+` on an unprioritized task sets `(A)`;
+  `-` walks `A→B→…→Z→none`. No-op on completed tasks.
+- `e` — edit the selected task's raw line in an inline editor.
+- `n` — compose a new task (added to the end of the file, then selected).
+
+**Inline editor (`EDIT` mode)** — `Enter` saves, `Esc` cancels, `←/→` `Home`
+`End` move the caret, `Backspace`/`Delete` remove. An empty buffer cancels
+rather than creating or blanking a task.
+
+**Persistence** — every mutation triggers an *atomic* writeback (`persist.go`):
+content is written to a temp file in the same directory and `os.Rename`d over
+the target, so an interrupted write can never corrupt the file. A transient
+`● saved` / `● save failed` indicator appears in the footer.
+
+**Non-destructive guarantee** — tasks you never touched are written back
+**byte-for-byte** (their original line). Only mutated tasks are re-serialized
+from their fields; manually edited/added tasks are stored verbatim as typed.
+
+Plus everything from Phases 0–1: filtering, sorting (incomplete first, then by
+priority), the Details pane, full keyboard navigation, and resize-aware layout.
 
 ## Files
 
-| File          | Responsibility                                          |
-|---------------|---------------------------------------------------------|
-| `main.go`     | Resolve the todo.txt path, parse it, run the program    |
-| `model.go`    | `Task` type, `Model` state, derived read-only views     |
-| `parser.go`   | Non-destructive `todo.txt` line parsing                 |
-| `filter.go`   | Pure derive-tags / filter / sort helpers                |
-| `update.go`   | `Msg → Model` (resize, focus, nav, apply filter)        |
-| `view.go`     | `Model → string` rendering and layout math              |
-| `main_test.go`| Parser, filter/sort, layout-fit, and navigation tests   |
-| `todo.txt`    | Sample data so `go run .` shows something immediately   |
+| File           | Responsibility                                              |
+|----------------|-------------------------------------------------------------|
+| `main.go`      | Resolve the todo.txt path, parse it, run the program        |
+| `model.go`     | `Task` type + mutations, `Model` state, derived views       |
+| `parser.go`    | Non-destructive `todo.txt` line parsing                     |
+| `filter.go`    | Pure derive-tags / filter / sort helpers                    |
+| `persist.go`   | Task serialization + atomic writeback                       |
+| `update.go`    | `Msg → Model` (resize, nav, mutations, inline editor, save) |
+| `view.go`      | `Model → string` rendering, editor bar, status footer       |
+| `*_test.go`    | Parser, filter/sort, layout, mutation, persistence, editor  |
+| `todo.txt`     | Sample data so `go run .` shows something immediately       |
 
 ## Run
 
@@ -46,7 +56,15 @@ go run .                 # uses ./todo.txt (or $TODO_FILE, or ~/todo.txt)
 go run . /path/to/todo.txt
 ```
 
-Path resolution order: CLI arg → `$TODO_FILE` → `./todo.txt` → `~/todo.txt`.
+Path resolution: CLI arg → `$TODO_FILE` → `./todo.txt` → `~/todo.txt`.
+
+## Keys
+
+```
+NORMAL   j/k move   Tab / h l focus   enter apply-filter (Filters pane)
+         x done   + / - priority   e edit   n new   q quit
+EDIT     enter save   esc cancel   ←/→ Home End move   ⌫ / del erase
+```
 
 ## Test
 
