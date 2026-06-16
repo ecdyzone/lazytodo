@@ -156,3 +156,56 @@ func splitPair(f string) (key, value string, ok bool) {
 	}
 	return key, value, true
 }
+
+// ---- today.txt --------------------------------------------------------------
+
+// ParseTodayFile reads the ephemeral daily schedule file. Like ParseFile, a
+// missing file is not an error. Lines that don't parse as a time block are
+// skipped (the file is meant to be hand-editable, so we tolerate noise).
+func ParseTodayFile(path string) ([]ScheduleBlock, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var blocks []ScheduleBlock
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if b, ok := ParseScheduleLine(line); ok {
+			blocks = append(blocks, b)
+		}
+	}
+	return blocks, nil
+}
+
+// ParseScheduleLine parses one "HH:MM-HH:MM Description" line. Start/end times
+// are validated and normalized to "HH:MM"; the remainder is the description.
+func ParseScheduleLine(line string) (ScheduleBlock, bool) {
+	fields := strings.SplitN(strings.TrimSpace(line), " ", 2)
+	rangePart := fields[0]
+
+	se := strings.SplitN(rangePart, "-", 2)
+	if len(se) != 2 {
+		return ScheduleBlock{}, false
+	}
+	startMin, ok1 := parseClock(se[0])
+	endMin, ok2 := parseClock(se[1])
+	if !ok1 || !ok2 {
+		return ScheduleBlock{}, false
+	}
+
+	desc := ""
+	if len(fields) == 2 {
+		desc = strings.TrimSpace(fields[1])
+	}
+	return ScheduleBlock{
+		StartTime:   formatClock(startMin),
+		EndTime:     formatClock(endMin),
+		Description: desc,
+	}, true
+}

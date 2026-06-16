@@ -20,8 +20,8 @@ func update(m Model, msg tea.Msg) Model {
 
 func modelFromSample(t *testing.T) Model {
 	// Use a temp path so any persist command writes to scratch, never the sample.
-	tmp := filepath.Join(t.TempDir(), "todo.txt")
-	return initialModel(tmp, sampleTasks(t))
+	dir := t.TempDir()
+	return initialModel(filepath.Join(dir, "todo.txt"), filepath.Join(dir, "today.txt"), sampleTasks(t), nil)
 }
 
 // ---- mutations -------------------------------------------------------------
@@ -128,7 +128,7 @@ func TestNonDestructiveWriteback(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks, _ := ParseFile(path)
-	m := initialModel(path, tasks)
+	m := initialModel(path, filepath.Join(dir, "today.txt"), tasks, nil)
 
 	// Mutate only the first task, then persist.
 	m.focus = FocusTasks

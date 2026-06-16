@@ -8,33 +8,33 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// main resolves the todo.txt path, parses it (non-destructively), seeds the
-// Model, and runs the program. Phase 1 is read-only: the file is opened, parsed,
-// and rendered, but never written back.
+// main resolves the todo.txt and today.txt paths, parses both
+// (non-destructively), seeds the Model, and runs the program.
 func main() {
-	path := resolveTodoPath()
+	todoPath := resolveTodoPath()
+	todayPath := resolveTodayPath(todoPath)
 
-	tasks, err := ParseFile(path)
+	tasks, err := ParseFile(todoPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "lazytodo: cannot read %s: %v\n", path, err)
+		fmt.Fprintf(os.Stderr, "lazytodo: cannot read %s: %v\n", todoPath, err)
+		os.Exit(1)
+	}
+	schedule, err := ParseTodayFile(todayPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "lazytodo: cannot read %s: %v\n", todayPath, err)
 		os.Exit(1)
 	}
 
-	p := tea.NewProgram(initialModel(path, tasks), tea.WithAltScreen())
+	model := initialModel(todoPath, todayPath, tasks, schedule)
+	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "lazytodo: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// resolveTodoPath picks the todo.txt to open, in priority order:
-//  1. the first CLI argument
-//  2. $TODO_FILE
-//  3. ./todo.txt (current directory)
-//  4. ~/todo.txt (home directory)
-//
-// The first candidate that exists wins. If none exist, ./todo.txt is returned so
-// the app still starts (empty) and reports a sensible path in the header.
+// resolveTodoPath picks the todo.txt to open: CLI arg, then $TODO_FILE, then
+// ./todo.txt, then ~/todo.txt. The first that exists wins; otherwise ./todo.txt.
 func resolveTodoPath() string {
 	if len(os.Args) > 1 && os.Args[1] != "" {
 		return os.Args[1]
@@ -53,4 +53,14 @@ func resolveTodoPath() string {
 		}
 	}
 	return "todo.txt"
+}
+
+// resolveTodayPath picks today.txt: $TODAY_FILE if set, otherwise a sibling of
+// the todo.txt file. Keeping it next to todo.txt means the two files travel
+// together.
+func resolveTodayPath(todoPath string) string {
+	if env := os.Getenv("TODAY_FILE"); env != "" {
+		return env
+	}
+	return filepath.Join(filepath.Dir(todoPath), "today.txt")
 }

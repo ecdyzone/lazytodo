@@ -76,6 +76,15 @@ func (t *Task) lowerPriority() {
 	t.Priority = string(t.Priority[0] + 1)
 }
 
+// ScheduleBlock is one time block in the ephemeral daily schedule (today.txt).
+// Description links back to a Task by exact string match — todo.txt has no
+// stable IDs, so the description is the join key between the two files.
+type ScheduleBlock struct {
+	StartTime   string // "HH:MM"
+	EndTime     string // "HH:MM"
+	Description string
+}
+
 // Focus identifies which pane receives navigation keys.
 type Focus int
 
@@ -109,6 +118,7 @@ type Mode int
 const (
 	ModeNormal Mode = iota
 	ModeEdit
+	ModeSchedule
 )
 
 // editKind distinguishes editing an existing task from composing a new one.
@@ -133,42 +143,54 @@ type Model struct {
 	height int
 	ready  bool
 
-	todoPath string
+	todoPath  string
+	todayPath string
 
-	tasks  []Task
-	nextID int
+	tasks    []Task
+	schedule []ScheduleBlock
+	nextID   int
 
 	focus  Focus
 	mode   Mode
 	active FilterItem
 
-	filterCursor int
-	taskCursor   int
+	filterCursor   int
+	taskCursor     int
+	scheduleCursor int
 
 	// Inline editor state (valid while mode == ModeEdit).
 	editing     editKind
-	editID      int    // target task id when editing an existing task
-	input       string // current buffer contents
-	inputCursor int    // caret position, in runes
+	editID      int
+	input       string
+	inputCursor int
+
+	// Scheduling overlay state (valid while mode == ModeSchedule).
+	schedulingDesc string // task description being scheduled
+	scheduleStart  string // captured start time after step 1
+	scheduleStep   int    // 0 = entering start, 1 = entering end/duration
+	scheduleErr    string // inline validation message
 
 	// Transient save feedback shown in the footer.
 	status    string
 	statusErr bool
-	statusSeq int // guards against a stale auto-clear wiping a newer status
+	statusSeq int
 }
 
-// initialModel seeds state from parsed tasks, assigning each a stable id.
-func initialModel(path string, tasks []Task) Model {
+// initialModel seeds state from parsed tasks + schedule, assigning each task a
+// stable id.
+func initialModel(todoPath, todayPath string, tasks []Task, schedule []ScheduleBlock) Model {
 	for i := range tasks {
 		tasks[i].id = i + 1
 	}
 	return Model{
-		todoPath: path,
-		tasks:    tasks,
-		nextID:   len(tasks) + 1,
-		focus:    FocusTasks,
-		mode:     ModeNormal,
-		active:   FilterItem{Kind: FilterAll},
+		todoPath:  todoPath,
+		todayPath: todayPath,
+		tasks:     tasks,
+		schedule:  schedule,
+		nextID:    len(tasks) + 1,
+		focus:     FocusTasks,
+		mode:      ModeNormal,
+		active:    FilterItem{Kind: FilterAll},
 	}
 }
 
@@ -233,6 +255,53 @@ func (m Model) filterRows() []filterRow {
 	return rows
 }
 
+// sortedSchedule returns the schedule blocks in chronological order.
+func (m Model) sortedSchedule() []ScheduleBlock {
+	return sortSchedule(m.schedule)
+}
+
+// selectedBlock returns the block under the Schedule cursor (a copy), or false.
+func (m Model) selectedBlock() (ScheduleBlock, bool) {
+	ss := m.sortedSchedule()
+	if m.scheduleCursor < 0 || m.scheduleCursor >= len(ss) {
+		return ScheduleBlock{}, false
+	}
+	return ss[m.scheduleCursor], true
+}
+
+// isScheduled reports whether a task description already has a time block.
+func (m Model) isScheduled(desc string) bool {
+	for _, b := range m.schedule {
+		if b.Description == desc {
+			return true
+		}
+	}
+	return false
+}
+
+// unscheduledTasks returns incomplete tasks that have no matching schedule block
+// — the "backlog" shown beneath the day's plan.
+func (m Model) unscheduledTasks() []Task {
+	var out []Task
+	for _, t := range m.tasks {
+		if !t.IsCompleted && !m.isScheduled(t.Description) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// taskByDescription finds a task whose Description exactly matches desc (the
+// link key from a schedule block back to a task).
+func (m Model) taskByDescription(desc string) (Task, bool) {
+	for _, t := range m.tasks {
+		if t.Description == desc {
+			return t, true
+		}
+	}
+	return Task{}, false
+}
+
 // clampCursors keeps cursors within the bounds of their current lists.
 func (m *Model) clampCursors() {
 	if n := len(m.visibleTasks()); m.taskCursor >= n {
@@ -241,6 +310,14 @@ func (m *Model) clampCursors() {
 	if m.taskCursor < 0 {
 		m.taskCursor = 0
 	}
+
+	if n := len(m.schedule); m.scheduleCursor >= n {
+		m.scheduleCursor = n - 1
+	}
+	if m.scheduleCursor < 0 {
+		m.scheduleCursor = 0
+	}
+
 	rows := m.filterRows()
 	if m.filterCursor >= len(rows) {
 		m.filterCursor = len(rows) - 1

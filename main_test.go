@@ -27,7 +27,7 @@ func sampleTasks(t *testing.T) []Task {
 }
 
 func sized(t *testing.T, w, h int) Model {
-	m, _ := initialModel("todo.txt", sampleTasks(t)).Update(tea.WindowSizeMsg{Width: w, Height: h})
+	m, _ := initialModel("todo.txt", "today.txt", sampleTasks(t), nil).Update(tea.WindowSizeMsg{Width: w, Height: h})
 	return m.(Model)
 }
 
@@ -78,7 +78,7 @@ func TestParsePairsAndPlain(t *testing.T) {
 // ---- filter & sort ---------------------------------------------------------
 
 func TestSortOrder(t *testing.T) {
-	m := initialModel("todo.txt", sampleTasks(t))
+	m := initialModel("todo.txt", "today.txt", sampleTasks(t), nil)
 	vt := m.visibleTasks()
 	// First task must be an incomplete (A); completed tasks must be last.
 	if vt[0].Priority != "A" || vt[0].IsCompleted {

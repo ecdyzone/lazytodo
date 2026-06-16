@@ -66,8 +66,8 @@ func (m Model) View() string {
 
 	var inputBar string
 	extra := 0
-	if m.mode == ModeEdit {
-		inputBar = m.renderInput()
+	if m.mode != ModeNormal {
+		inputBar = m.renderInputBar()
 		extra = lipgloss.Height(inputBar)
 	}
 
@@ -78,11 +78,42 @@ func (m Model) View() string {
 	body := m.renderBody(bodyHeight)
 
 	sections := []string{header, body}
-	if m.mode == ModeEdit {
+	if m.mode != ModeNormal {
 		sections = append(sections, inputBar)
 	}
 	sections = append(sections, footer)
 	return lipgloss.JoinVertical(lipgloss.Left, sections...)
+}
+
+// renderInputBar dispatches to the editor or scheduler overlay.
+func (m Model) renderInputBar() string {
+	if m.mode == ModeSchedule {
+		return m.renderScheduleInput()
+	}
+	return m.renderInput()
+}
+
+// renderScheduleInput draws the two-step scheduling overlay.
+func (m Model) renderScheduleInput() string {
+	desc := m.schedulingDesc
+	if len(desc) > 28 {
+		desc = string([]rune(desc)[:27]) + "…"
+	}
+
+	var prompt string
+	if m.scheduleStep == 0 {
+		prompt = fmt.Sprintf("sched ▸ %s | start: ", desc)
+	} else {
+		prompt = fmt.Sprintf("sched ▸ %s | %s– end/dur: ", desc, m.scheduleStart)
+	}
+
+	label := lipgloss.NewStyle().Foreground(colSelFg).Background(colBorderFocus).Bold(true).Render(" " + prompt)
+	line := label + m.bufferWithCaret()
+	if m.scheduleErr != "" {
+		line += lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Render("   ⚠ " + m.scheduleErr)
+	}
+
+	return lipgloss.NewStyle().Width(m.width).Background(colBarBg).Render(truncate(line, m.width))
 }
 
 // renderInput draws the single-line inline editor with a visible caret.
@@ -91,7 +122,14 @@ func (m Model) renderInput() string {
 	if m.editing == editExisting {
 		label = " edit ▸ "
 	}
+	labelStyled := lipgloss.NewStyle().Foreground(colSelFg).Background(colBorderFocus).Bold(true).Render(label)
+	line := labelStyled + m.bufferWithCaret()
+	return lipgloss.NewStyle().Width(m.width).Background(colBarBg).Render(truncate(line, m.width))
+}
 
+// bufferWithCaret renders the current input buffer with a reverse-video caret at
+// the cursor position.
+func (m Model) bufferWithCaret() string {
 	runes := []rune(m.input)
 	cur := m.inputCursor
 	if cur > len(runes) {
@@ -105,13 +143,7 @@ func (m Model) renderInput() string {
 		caret = lipgloss.NewStyle().Reverse(true).Render(string([]rune(after)[0]))
 		after = string([]rune(after)[1:])
 	}
-
-	labelStyled := lipgloss.NewStyle().Foreground(colSelFg).Background(colBorderFocus).Bold(true).Render(label)
-	line := labelStyled + before + caret + after
-
-	return lipgloss.NewStyle().
-		Width(m.width).Background(colBarBg).
-		Render(truncate(line, m.width))
+	return before + caret + after
 }
 
 // renderHeader shows the app name, file path, live task count, and active
@@ -143,12 +175,14 @@ func (m Model) renderFooter() string {
 	switch m.mode {
 	case ModeEdit:
 		line1 = " [enter] save   [esc] cancel   [←/→] move   [⌫] delete"
+	case ModeSchedule:
+		line1 = " [enter] confirm   [esc] cancel   (start e.g. 08:00, then 09:00 or 1h)"
 	default:
-		line1 = " [j/k] nav  [x] done  [+/-] prio  [e] edit  [n] new  [enter] filter  [Tab] pane  [q] quit"
+		line1 = " [j/k] nav  [x] done  [+/-] prio  [e] edit  [n] new  [s] schedule  [Tab] pane  [q] quit"
 	}
 
 	// Second line: transient save status when present, else the phase hint.
-	line2 := " Phase 2 — mutate & save todo.txt"
+	line2 := " Phase 3 — daily scheduler (today.txt)"
 	line2Style := lipgloss.NewStyle().Width(m.width).Foreground(colDim)
 	if m.status != "" {
 		color := colActive
@@ -346,27 +380,103 @@ func (m Model) renderTaskLines(innerW int) []string {
 	return out
 }
 
-// renderTodayLines is a Phase 3 placeholder; today.txt isn't parsed yet.
+// renderTodayLines renders the daily schedule chronologically: each block as a
+// time-range header plus its description, followed by a BACKLOG section listing
+// unscheduled incomplete tasks.
 func (m Model) renderTodayLines(innerW int) []string {
-	return []string{
-		mutedStyle.Render(truncate("Daily schedule", innerW)),
-		"",
-		mutedStyle.Render(truncate("Arrives in Phase 3", innerW)),
-		mutedStyle.Render(truncate("(today.txt time blocks)", innerW)),
+	blocks := m.sortedSchedule()
+	var out []string
+
+	if len(blocks) == 0 {
+		out = append(out, dimStyle.Render(truncate("(nothing scheduled)", innerW)))
+		out = append(out, "")
+		out = append(out, dimStyle.Render(truncate("Press s on a task to", innerW)))
+		out = append(out, dimStyle.Render(truncate("add a time block.", innerW)))
 	}
+
+	for i, b := range blocks {
+		header := b.StartTime + " ─ " + b.EndTime
+		out = append(out, mutedStyle.Render(truncate(header, innerW)))
+
+		selected := i == m.scheduleCursor && m.focus == FocusSchedule
+		cursor := "  "
+		if selected {
+			cursor = "▶ "
+		}
+		descLine := truncate(cursor+b.Description, innerW)
+		if selected {
+			out = append(out, selStyle.Width(innerW).Render(descLine))
+		} else {
+			out = append(out, descLine)
+		}
+		out = append(out, "")
+	}
+
+	// Backlog section.
+	backlog := m.unscheduledTasks()
+	out = append(out, mutedStyle.Render(truncate("── BACKLOG ─────────", innerW)))
+	if len(backlog) == 0 {
+		out = append(out, dimStyle.Render(truncate("(all tasks scheduled)", innerW)))
+	}
+	for _, t := range backlog {
+		out = append(out, dimStyle.Render(truncate("  "+t.Description, innerW)))
+	}
+	return out
 }
 
-// renderDetailLines shows metadata for the selected task.
+// renderDetailLines shows metadata for the focused item: a schedule block when
+// the Schedule pane is focused, otherwise the selected task.
 func (m Model) renderDetailLines(innerW int) []string {
+	if m.focus == FocusSchedule {
+		return m.renderScheduleDetail(innerW)
+	}
+	return m.renderTaskDetail(innerW)
+}
+
+// renderScheduleDetail shows the selected block's time span and links back to
+// its matching task (if any).
+func (m Model) renderScheduleDetail(innerW int) []string {
+	b, ok := m.selectedBlock()
+	if !ok {
+		return []string{dimStyle.Render(truncate("(no block selected)", innerW))}
+	}
+
+	var out []string
+	out = append(out, wrap(b.Description, innerW)...)
+	out = append(out, "")
+	out = append(out, dimStyle.Render(truncate("Time", innerW)))
+	out = append(out, truncate("  "+b.StartTime+" – "+b.EndTime, innerW))
+
+	if startMin, ok := parseClock(b.StartTime); ok {
+		if endMin, ok := parseClock(b.EndTime); ok && endMin > startMin {
+			dur := endMin - startMin
+			out = append(out, dimStyle.Render(truncate("Duration", innerW)))
+			out = append(out, truncate(fmt.Sprintf("  %dh %02dm", dur/60, dur%60), innerW))
+		}
+	}
+
+	out = append(out, dimStyle.Render(truncate("Linked task", innerW)))
+	if t, ok := m.taskByDescription(b.Description); ok {
+		status := "Pending"
+		if t.IsCompleted {
+			status = "Completed"
+		}
+		out = append(out, truncate("  "+status, innerW))
+	} else {
+		out = append(out, dimStyle.Render(truncate("  (orphaned)", innerW)))
+	}
+	return out
+}
+
+// renderTaskDetail shows metadata for the selected task.
+func (m Model) renderTaskDetail(innerW int) []string {
 	t, ok := m.selectedTask()
 	if !ok {
 		return []string{dimStyle.Render(truncate("(no task selected)", innerW))}
 	}
 
 	var out []string
-	for _, l := range wrap(t.Description, innerW) {
-		out = append(out, l)
-	}
+	out = append(out, wrap(t.Description, innerW)...)
 	out = append(out, "")
 
 	add := func(label, value string) {
@@ -396,6 +506,9 @@ func (m Model) renderDetailLines(innerW int) []string {
 	add("Projects", joinTags("+", t.Projects))
 	add("Contexts", joinTags("@", t.Contexts))
 
+	if m.isScheduled(t.Description) {
+		add("Scheduled", "yes")
+	}
 	return out
 }
 

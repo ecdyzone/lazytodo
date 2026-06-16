@@ -1,69 +1,71 @@
-# LazyTodo — Phases 0–2
+# LazyTodo — Phases 0–3
 
-A LazyGit-style TUI for `todo.txt`, built with Bubble Tea + Lip Gloss.
+A LazyGit-style TUI for `todo.txt`, built with Bubble Tea + Lip Gloss, with an
+ephemeral daily schedule layered on top.
 
 - **Phase 0** — 4-pane scaffold (layout, borders, focus cycling, resize).
-- **Phase 1** — non-destructive `todo.txt` parser feeding the Filters, Tasks,
-  and Details panes, with live filtering (read-only).
-- **Phase 2** — *(current)* task mutations with atomic writeback. The app now
-  edits `todo.txt`. The Today pane remains a placeholder until the Phase 3
-  scheduler.
+- **Phase 1** — non-destructive `todo.txt` parser → Filters / Tasks / Details,
+  with live filtering.
+- **Phase 2** — task mutations (`x` / `+` / `-` / `e` / `n`) with atomic
+  writeback.
+- **Phase 3** — *(current)* the daily scheduler. A second file, `today.txt`,
+  holds `HH:MM-HH:MM Description` time blocks shown in the Today pane.
 
 ## What works now
 
-**Mutations (Tasks pane, `NORMAL` mode)**
+**Scheduling (`s` on a task)** — opens a two-step overlay:
 
-- `x` — toggle completion. Completing stamps today's date; reopening clears it.
-- `+` / `-` — raise / lower priority. `+` on an unprioritized task sets `(A)`;
-  `-` walks `A→B→…→Z→none`. No-op on completed tasks.
-- `e` — edit the selected task's raw line in an inline editor.
-- `n` — compose a new task (added to the end of the file, then selected).
+1. `start:` enter a start time (`08:00`, `8:00`, or `8`).
+2. `end/dur:` enter an end clock (`09:00`) **or** a duration (`1h`, `90m`,
+   `1h30m`).
 
-**Inline editor (`EDIT` mode)** — `Enter` saves, `Esc` cancels, `←/→` `Home`
-`End` move the caret, `Backspace`/`Delete` remove. An empty buffer cancels
-rather than creating or blanking a task.
+The resulting block is appended to `today.txt`, which is written atomically and
+**independently of `todo.txt`** — scheduling never modifies the backlog (a core
+design invariant, enforced by a test).
 
-**Persistence** — every mutation triggers an *atomic* writeback (`persist.go`):
-content is written to a temp file in the same directory and `os.Rename`d over
-the target, so an interrupted write can never corrupt the file. A transient
-`● saved` / `● save failed` indicator appears in the footer.
+**Today pane** — blocks rendered chronologically (time-range header + linked
+task), followed by a `BACKLOG` of incomplete tasks that aren't scheduled yet.
+`j`/`k` navigate the blocks when the pane is focused.
 
-**Non-destructive guarantee** — tasks you never touched are written back
-**byte-for-byte** (their original line). Only mutated tasks are re-serialized
-from their fields; manually edited/added tasks are stored verbatim as typed.
+**Linked Details** — focusing the Today pane shows the selected block's time
+span, duration, and the status of its matching task (`today.txt` links back to a
+task by exact description match, since `todo.txt` has no stable IDs).
 
-Plus everything from Phases 0–1: filtering, sorting (incomplete first, then by
-priority), the Details pane, full keyboard navigation, and resize-aware layout.
+Plus everything from Phases 0–2: parsing, filtering, sorting, completion,
+priority, inline editing, atomic writeback, and resize-aware layout.
 
 ## Files
 
-| File           | Responsibility                                              |
-|----------------|-------------------------------------------------------------|
-| `main.go`      | Resolve the todo.txt path, parse it, run the program        |
-| `model.go`     | `Task` type + mutations, `Model` state, derived views       |
-| `parser.go`    | Non-destructive `todo.txt` line parsing                     |
-| `filter.go`    | Pure derive-tags / filter / sort helpers                    |
-| `persist.go`   | Task serialization + atomic writeback                       |
-| `update.go`    | `Msg → Model` (resize, nav, mutations, inline editor, save) |
-| `view.go`      | `Model → string` rendering, editor bar, status footer       |
-| `*_test.go`    | Parser, filter/sort, layout, mutation, persistence, editor  |
-| `todo.txt`     | Sample data so `go run .` shows something immediately       |
+| File          | Responsibility                                                |
+|---------------|---------------------------------------------------------------|
+| `main.go`     | Resolve `todo.txt` + `today.txt` paths, parse both, run        |
+| `model.go`    | `Task` / `ScheduleBlock` types, `Model` state, derived views   |
+| `parser.go`   | Non-destructive `todo.txt` **and** `today.txt` parsing         |
+| `schedule.go` | Pure clock/duration parsing + chronological sort               |
+| `filter.go`   | Pure derive-tags / filter / sort helpers                       |
+| `persist.go`  | Serialization + atomic writeback for both files                |
+| `update.go`   | `Msg → Model`: nav, mutations, inline editor, scheduler, save  |
+| `view.go`     | `Model → string`: panes, overlays, status footer               |
+| `*_test.go`   | Parser, filter, layout, mutation, persistence, scheduler tests |
+| `todo.txt`    | Sample data for `go run .`                                      |
 
 ## Run
 
 ```sh
-go run .                 # uses ./todo.txt (or $TODO_FILE, or ~/todo.txt)
+go run .                 # ./todo.txt + ./today.txt (sibling files)
 go run . /path/to/todo.txt
 ```
 
-Path resolution: CLI arg → `$TODO_FILE` → `./todo.txt` → `~/todo.txt`.
+Paths: `todo.txt` via CLI arg → `$TODO_FILE` → `./todo.txt` → `~/todo.txt`;
+`today.txt` via `$TODAY_FILE` → a sibling of the resolved `todo.txt`.
 
 ## Keys
 
 ```
-NORMAL   j/k move   Tab / h l focus   enter apply-filter (Filters pane)
-         x done   + / - priority   e edit   n new   q quit
-EDIT     enter save   esc cancel   ←/→ Home End move   ⌫ / del erase
+NORMAL    j/k move   Tab / h l focus   enter apply-filter (Filters pane)
+          x done   + / - priority   e edit   n new   s schedule   q quit
+EDIT      enter save     esc cancel   ←/→ Home End move   ⌫ / del erase
+SCHEDULE  enter confirm  esc cancel   (start, then end-clock or duration)
 ```
 
 ## Test

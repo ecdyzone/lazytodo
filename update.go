@@ -48,10 +48,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		if m.mode == ModeEdit {
+		switch m.mode {
+		case ModeEdit:
 			return m.handleEditKey(msg)
+		case ModeSchedule:
+			return m.handleScheduleKey(msg)
+		default:
+			return m.handleNormalKey(msg)
 		}
-		return m.handleNormalKey(msg)
 	}
 
 	return m, nil
@@ -101,6 +105,10 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.beginEditExisting()
 	case "n":
 		m.beginEditNew()
+
+	// --- scheduler ---
+	case "s":
+		m.beginScheduling()
 	}
 
 	return m, nil
@@ -145,6 +153,11 @@ func (m *Model) moveCursor(delta int) {
 		i := m.taskCursor + delta
 		if i >= 0 && i < len(m.visibleTasks()) {
 			m.taskCursor = i
+		}
+	case FocusSchedule:
+		i := m.scheduleCursor + delta
+		if i >= 0 && i < len(m.schedule) {
+			m.scheduleCursor = i
 		}
 	}
 }
@@ -198,22 +211,12 @@ func (m *Model) resetEditor() {
 	m.inputCursor = 0
 }
 
-// handleEditKey drives the inline line editor: caret movement, insertion,
-// deletion, commit (Enter), and cancel (Esc).
-func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if msg.String() == "ctrl+c" {
-		return m, tea.Quit
-	}
-
+// applyBufferKey handles caret movement, insertion, and deletion for the shared
+// input buffer (used by both the inline editor and the scheduling overlay). It
+// returns true if it consumed the key.
+func (m *Model) applyBufferKey(msg tea.KeyMsg) bool {
 	runes := []rune(m.input)
 	switch msg.Type {
-
-	case tea.KeyEsc:
-		m.resetEditor()
-
-	case tea.KeyEnter:
-		return m.commitEdit()
-
 	case tea.KeyLeft:
 		if m.inputCursor > 0 {
 			m.inputCursor--
@@ -226,7 +229,6 @@ func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.inputCursor = 0
 	case tea.KeyEnd, tea.KeyCtrlE:
 		m.inputCursor = len(runes)
-
 	case tea.KeyBackspace:
 		if m.inputCursor > 0 {
 			runes = append(runes[:m.inputCursor-1], runes[m.inputCursor:]...)
@@ -238,13 +240,30 @@ func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			runes = append(runes[:m.inputCursor], runes[m.inputCursor+1:]...)
 			m.input = string(runes)
 		}
-
 	case tea.KeySpace:
 		m.insertRunes([]rune{' '})
 	case tea.KeyRunes:
 		m.insertRunes(msg.Runes)
+	default:
+		return false
 	}
+	return true
+}
 
+// handleEditKey drives the inline line editor: caret movement, insertion,
+// deletion, commit (Enter), and cancel (Esc).
+func (m Model) handleEditKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.resetEditor()
+	case tea.KeyEnter:
+		return m.commitEdit()
+	default:
+		m.applyBufferKey(msg)
+	}
 	return m, nil
 }
 
@@ -298,5 +317,111 @@ func (m Model) persistCmd() tea.Cmd {
 	path := m.todoPath
 	return func() tea.Msg {
 		return savedMsg{err: WriteTodo(path, content)}
+	}
+}
+
+// ---- scheduler --------------------------------------------------------------
+
+// beginScheduling opens the two-step scheduling overlay for the selected task.
+// Per the design invariant, scheduling never touches todo.txt.
+func (m *Model) beginScheduling() {
+	if m.focus != FocusTasks {
+		return
+	}
+	sel, ok := m.selectedTask()
+	if !ok {
+		return
+	}
+	m.mode = ModeSchedule
+	m.schedulingDesc = sel.Description
+	m.scheduleStep = 0
+	m.scheduleStart = ""
+	m.scheduleErr = ""
+	m.input = ""
+	m.inputCursor = 0
+}
+
+func (m *Model) resetScheduler() {
+	m.mode = ModeNormal
+	m.schedulingDesc = ""
+	m.scheduleStart = ""
+	m.scheduleStep = 0
+	m.scheduleErr = ""
+	m.input = ""
+	m.inputCursor = 0
+}
+
+// handleScheduleKey drives the scheduling overlay: step 0 captures the start
+// time, step 1 captures an end time or duration and commits the block.
+func (m Model) handleScheduleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.resetScheduler()
+		return m, nil
+	case tea.KeyEnter:
+		return m.advanceScheduling()
+	default:
+		m.applyBufferKey(msg)
+		return m, nil
+	}
+}
+
+// advanceScheduling validates the current field and either moves to step 1 or
+// commits the finished block (persisting today.txt).
+func (m Model) advanceScheduling() (tea.Model, tea.Cmd) {
+	value := strings.TrimSpace(m.input)
+
+	if m.scheduleStep == 0 {
+		startMin, ok := parseClock(value)
+		if !ok {
+			m.scheduleErr = "invalid start time (try 08:00)"
+			return m, nil
+		}
+		m.scheduleStart = formatClock(startMin)
+		m.scheduleStep = 1
+		m.scheduleErr = ""
+		m.input = ""
+		m.inputCursor = 0
+		return m, nil
+	}
+
+	// Step 1: end time or duration.
+	startMin, _ := parseClock(m.scheduleStart)
+	endMin, ok := resolveEnd(startMin, value)
+	if !ok {
+		m.scheduleErr = "invalid end/duration (try 09:00 or 1h)"
+		return m, nil
+	}
+
+	block := ScheduleBlock{
+		StartTime:   m.scheduleStart,
+		EndTime:     formatClock(endMin),
+		Description: m.schedulingDesc,
+	}
+	m.schedule = append(m.schedule, block)
+
+	// Put the Schedule cursor on the newly added block.
+	desc := block.Description
+	m.resetScheduler()
+	for i, b := range m.sortedSchedule() {
+		if b.Description == desc && b.StartTime == block.StartTime {
+			m.scheduleCursor = i
+			break
+		}
+	}
+	m.clampCursors()
+	return m, m.persistTodayCmd()
+}
+
+// persistTodayCmd snapshots the schedule into file content and writes today.txt
+// atomically. todo.txt is untouched.
+func (m Model) persistTodayCmd() tea.Cmd {
+	content := SerializeSchedule(m.schedule)
+	path := m.todayPath
+	return func() tea.Msg {
+		return savedMsg{err: WriteToday(path, content)}
 	}
 }

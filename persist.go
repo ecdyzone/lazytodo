@@ -66,10 +66,36 @@ func serializeTask(t Task) string {
 	return strings.Join(toks, " ")
 }
 
-// WriteTodo atomically writes content to path. The temp file is created in the
-// target's directory so the final rename stays on one filesystem (and is
-// therefore atomic). Existing file permissions are preserved.
-func WriteTodo(path, content string) error {
+// SerializeSchedule renders the daily schedule, one "HH:MM-HH:MM Description"
+// line per block, in chronological order.
+func SerializeSchedule(blocks []ScheduleBlock) string {
+	if len(blocks) == 0 {
+		return ""
+	}
+	sorted := sortSchedule(blocks)
+	lines := make([]string, len(sorted))
+	for i, b := range sorted {
+		if b.Description == "" {
+			lines[i] = b.StartTime + "-" + b.EndTime
+		} else {
+			lines[i] = b.StartTime + "-" + b.EndTime + " " + b.Description
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// WriteTodo atomically writes the master todo.txt content.
+func WriteTodo(path, content string) error { return atomicWrite(path, content) }
+
+// WriteToday atomically writes the ephemeral today.txt content. It is a separate
+// entry point to make the dual-file design explicit at call sites, but shares
+// the same atomic-write core.
+func WriteToday(path, content string) error { return atomicWrite(path, content) }
+
+// atomicWrite writes content to path via a temp file in the same directory
+// followed by os.Rename, so an interrupted write can never corrupt the target.
+// Existing file permissions are preserved.
+func atomicWrite(path, content string) error {
 	dir := filepath.Dir(path)
 	if dir == "" {
 		dir = "."
@@ -80,8 +106,7 @@ func WriteTodo(path, content string) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	// Best-effort cleanup if anything below fails before the rename.
-	defer os.Remove(tmpName)
+	defer os.Remove(tmpName) // best-effort cleanup if anything below fails
 
 	if _, err := tmp.WriteString(content); err != nil {
 		tmp.Close()
@@ -95,7 +120,6 @@ func WriteTodo(path, content string) error {
 		return err
 	}
 
-	// Match the original file's mode when it already exists.
 	if info, statErr := os.Stat(path); statErr == nil {
 		_ = os.Chmod(tmpName, info.Mode())
 	}
