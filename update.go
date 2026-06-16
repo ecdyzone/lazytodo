@@ -11,6 +11,17 @@ import (
 // starts.
 func (m Model) Init() tea.Cmd { return nil }
 
+// setStatus sets the transient footer message and returns a command that clears
+// it after a short delay (unless a newer status supersedes it first).
+func (m *Model) setStatus(text string, isErr bool) tea.Cmd {
+	m.statusSeq++
+	seq := m.statusSeq
+	m.status, m.statusErr = text, isErr
+	return tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+		return clearStatusMsg{seq: seq}
+	})
+}
+
 // savedMsg reports the result of an atomic writeback.
 type savedMsg struct{ err error }
 
@@ -30,16 +41,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case savedMsg:
-		m.statusSeq++
-		seq := m.statusSeq
 		if msg.err != nil {
-			m.status, m.statusErr = "save failed: "+msg.err.Error(), true
-		} else {
-			m.status, m.statusErr = "saved", false
+			return m, m.setStatus("save failed: "+msg.err.Error(), true)
 		}
-		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
-			return clearStatusMsg{seq: seq}
-		})
+		return m, m.setStatus("saved", false)
 
 	case clearStatusMsg:
 		if msg.seq == m.statusSeq {
@@ -94,11 +99,22 @@ func (m Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// --- mutations (Tasks pane) ---
 	case "x":
-		return m.mutateSelected(func(t *Task) { t.toggleDone(time.Now()) })
+		switch m.focus {
+		case FocusTasks:
+			return m.mutateSelected(func(t *Task) { t.toggleDone(time.Now()) })
+		case FocusSchedule:
+			return m.toggleScheduledTask()
+		}
 	case "+", "=": // '=' is the unshifted '+' on most layouts
 		return m.mutateSelected((*Task).raisePriority)
 	case "-", "_":
 		return m.mutateSelected((*Task).lowerPriority)
+
+	// --- unschedule (Schedule pane) ---
+	case "d":
+		if m.focus == FocusSchedule {
+			return m.deleteSelectedBlock()
+		}
 
 	// --- inline editor ---
 	case "e":
@@ -132,6 +148,46 @@ func (m Model) mutateSelected(fn func(*Task)) (tea.Model, tea.Cmd) {
 	m.cursorToID(sel.id)
 	m.clampCursors()
 	return m, m.persistCmd()
+}
+
+// toggleScheduledTask completes/reopens the task linked to the selected schedule
+// block (matched by description) and syncs the change to todo.txt. The block
+// itself stays in today.txt. Orphaned blocks (no matching task) are a no-op with
+// a status note.
+func (m Model) toggleScheduledTask() (tea.Model, tea.Cmd) {
+	b, ok := m.selectedBlock()
+	if !ok {
+		return m, nil
+	}
+	var target *Task
+	for i := range m.tasks {
+		if m.tasks[i].Description == b.Description {
+			target = &m.tasks[i]
+			break
+		}
+	}
+	if target == nil {
+		return m, m.setStatus("no matching task — orphaned block", true)
+	}
+	target.toggleDone(time.Now())
+	return m, m.persistCmd()
+}
+
+// deleteSelectedBlock removes the selected block from today.txt without touching
+// todo.txt (the backlog is unaffected).
+func (m Model) deleteSelectedBlock() (tea.Model, tea.Cmd) {
+	b, ok := m.selectedBlock()
+	if !ok {
+		return m, nil
+	}
+	for i, bb := range m.schedule {
+		if bb == b {
+			m.schedule = append(m.schedule[:i], m.schedule[i+1:]...)
+			break
+		}
+	}
+	m.clampCursors()
+	return m, m.persistTodayCmd()
 }
 
 func (m *Model) moveCursor(delta int) {
@@ -277,9 +333,11 @@ func (m *Model) insertRunes(ins []rune) {
 	m.inputCursor += len(ins)
 }
 
-// commitEdit applies the buffer. An empty buffer cancels (no empty task is
-// created and an existing task is left untouched). Manually entered text is kept
-// verbatim (dirty=false) so the user's exact line is what lands on disk.
+// commitEdit applies the buffer. An empty buffer cancels. Manually entered text
+// is kept verbatim (the user's exact line lands on disk). If an edit changes a
+// task's description, any schedule blocks pointing at the old description are
+// relinked to the new one (preserving the today.txt ↔ todo.txt link), which can
+// trigger a second atomic write.
 func (m Model) commitEdit() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.input)
 	if text == "" {
@@ -287,14 +345,21 @@ func (m Model) commitEdit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	var cmds []tea.Cmd
 	switch m.editing {
 	case editExisting:
 		if t := m.taskByID(m.editID); t != nil {
+			oldDesc := t.Description
 			nt := ParseLine(text, t.LineNumber)
 			nt.id = t.id
 			*t = nt
 			m.cursorToID(t.id)
+			if nt.Description != oldDesc && m.relinkSchedule(oldDesc, nt.Description) {
+				cmds = append(cmds, m.persistTodayCmd())
+			}
 		}
+		cmds = append(cmds, m.persistCmd())
+
 	case editNew:
 		nt := ParseLine(text, len(m.tasks)+1)
 		nt.id = m.nextID
@@ -303,11 +368,12 @@ func (m Model) commitEdit() (tea.Model, tea.Cmd) {
 		m.focus = FocusTasks
 		m.active = FilterItem{Kind: FilterAll} // ensure the new task is visible
 		m.cursorToID(nt.id)
+		cmds = append(cmds, m.persistCmd())
 	}
 
 	m.resetEditor()
 	m.clampCursors()
-	return m, m.persistCmd()
+	return m, tea.Batch(cmds...)
 }
 
 // persistCmd snapshots the current tasks into file content and writes it

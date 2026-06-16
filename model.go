@@ -291,6 +291,20 @@ func (m Model) unscheduledTasks() []Task {
 	return out
 }
 
+// relinkSchedule updates schedule blocks that pointed at oldDesc to newDesc,
+// preserving the today.txt ↔ todo.txt link when a task is renamed. Returns
+// whether any block changed.
+func (m *Model) relinkSchedule(oldDesc, newDesc string) bool {
+	changed := false
+	for i := range m.schedule {
+		if m.schedule[i].Description == oldDesc {
+			m.schedule[i].Description = newDesc
+			changed = true
+		}
+	}
+	return changed
+}
+
 // taskByDescription finds a task whose Description exactly matches desc (the
 // link key from a schedule block back to a task).
 func (m Model) taskByDescription(desc string) (Task, bool) {

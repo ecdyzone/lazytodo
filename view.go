@@ -178,11 +178,21 @@ func (m Model) renderFooter() string {
 	case ModeSchedule:
 		line1 = " [enter] confirm   [esc] cancel   (start e.g. 08:00, then 09:00 or 1h)"
 	default:
-		line1 = " [j/k] nav  [x] done  [+/-] prio  [e] edit  [n] new  [s] schedule  [Tab] pane  [q] quit"
+		// Focus-aware hints in normal mode.
+		switch m.focus {
+		case FocusTasks:
+			line1 = " [j/k] nav  [x] done  [+/-] prio  [e] edit  [n] new  [s] schedule  [Tab] pane  [q] quit"
+		case FocusSchedule:
+			line1 = " [j/k] nav  [x] done (syncs todo.txt)  [d] unschedule  [Tab] pane  [q] quit"
+		case FocusFilters:
+			line1 = " [j/k] nav  [enter] apply filter  [Tab] pane  [q] quit"
+		default:
+			line1 = " [Tab] pane  [h/l] focus  [q] quit"
+		}
 	}
 
 	// Second line: transient save status when present, else the phase hint.
-	line2 := " Phase 3 — daily scheduler (today.txt)"
+	line2 := " Phase 4 — sync & polish"
 	line2Style := lipgloss.NewStyle().Width(m.width).Foreground(colDim)
 	if m.status != "" {
 		color := colActive
@@ -404,9 +414,20 @@ func (m Model) renderTodayLines(innerW int) []string {
 			cursor = "▶ "
 		}
 		descLine := truncate(cursor+b.Description, innerW)
-		if selected {
+
+		// Reflect completion synced from todo.txt: a block whose linked task is
+		// done is dimmed and struck through.
+		linkedDone := false
+		if t, ok := m.taskByDescription(b.Description); ok && t.IsCompleted {
+			linkedDone = true
+		}
+
+		switch {
+		case selected:
 			out = append(out, selStyle.Width(innerW).Render(descLine))
-		} else {
+		case linkedDone:
+			out = append(out, dimStyle.Strikethrough(true).Render(descLine))
+		default:
 			out = append(out, descLine)
 		}
 		out = append(out, "")

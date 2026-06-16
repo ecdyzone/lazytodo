@@ -1,52 +1,55 @@
-# LazyTodo — Phases 0–3
+# LazyTodo
 
-A LazyGit-style TUI for `todo.txt`, built with Bubble Tea + Lip Gloss, with an
-ephemeral daily schedule layered on top.
+A LazyGit-style terminal UI for `todo.txt`, built with Bubble Tea + Lip Gloss,
+with an ephemeral daily schedule (`today.txt`) layered on top. Implements the
+full design plan, Phases 0–4.
 
-- **Phase 0** — 4-pane scaffold (layout, borders, focus cycling, resize).
-- **Phase 1** — non-destructive `todo.txt` parser → Filters / Tasks / Details,
-  with live filtering.
-- **Phase 2** — task mutations (`x` / `+` / `-` / `e` / `n`) with atomic
-  writeback.
-- **Phase 3** — *(current)* the daily scheduler. A second file, `today.txt`,
-  holds `HH:MM-HH:MM Description` time blocks shown in the Today pane.
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ lazytodo  ~/todo.txt                                                  9 tasks  │
+├─────────┬──────────────────────────┬──────────────────────┬───────────────────┤
+│ FILTERS │ TASKS         Sort: Prio │ TODAY                │ DETAILS           │
+│ ● All   │ (A) Call client      [2] │ 08:00 ─ 09:00        │ Call client       │
+│ ─PROJ─  │ (B) Write design doc [2] │ ▶ Call client        │ Status  Pending   │
+│ ○ work  │     Draft email      [1] │                      │ Priority (A)      │
+│ ─CTX─   │   x Buy milk             │ 09:00 ─ 11:00        │ +work  @phone     │
+│ ○ phone │                          │   Write design doc   │                   │
+│         │                          │ ── BACKLOG ───────   │                   │
+├─────────┴──────────────────────────┴──────────────────────┴───────────────────┤
+│ [j/k] nav  [x] done  [+/-] prio  [e] edit  [n] new  [s] schedule  [q] quit     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
 
-## What works now
+## Features
 
-**Scheduling (`s` on a task)** — opens a two-step overlay:
-
-1. `start:` enter a start time (`08:00`, `8:00`, or `8`).
-2. `end/dur:` enter an end clock (`09:00`) **or** a duration (`1h`, `90m`,
-   `1h30m`).
-
-The resulting block is appended to `today.txt`, which is written atomically and
-**independently of `todo.txt`** — scheduling never modifies the backlog (a core
-design invariant, enforced by a test).
-
-**Today pane** — blocks rendered chronologically (time-range header + linked
-task), followed by a `BACKLOG` of incomplete tasks that aren't scheduled yet.
-`j`/`k` navigate the blocks when the pane is focused.
-
-**Linked Details** — focusing the Today pane shows the selected block's time
-span, duration, and the status of its matching task (`today.txt` links back to a
-task by exact description match, since `todo.txt` has no stable IDs).
-
-Plus everything from Phases 0–2: parsing, filtering, sorting, completion,
-priority, inline editing, atomic writeback, and resize-aware layout.
+- **Non-destructive `todo.txt`** — full parser (priority, completion/creation
+  dates, `+projects`, `@contexts`, `key:value`). Untouched lines are written
+  back byte-for-byte; only mutated tasks are re-serialized.
+- **Filtering & sorting** — auto-derived project/context filters; tasks sorted
+  incomplete-first, then by priority.
+- **Mutations** — toggle done (`x`), raise/lower priority (`+`/`-`), inline edit
+  (`e`) and add (`n`), each with an **atomic** writeback.
+- **Daily scheduler** — `s` opens a two-step overlay (start time, then end clock
+  or duration) and appends an `HH:MM-HH:MM` block to `today.txt`. The Today pane
+  shows blocks chronologically plus a backlog of unscheduled tasks.
+- **Cross-file sync** — `x` on a schedule block completes its linked task in
+  `todo.txt`; `d` unschedules a block from `today.txt`. Editing a task's
+  description auto-relinks its schedule block. The two files are always written
+  independently and atomically.
 
 ## Files
 
 | File          | Responsibility                                                |
 |---------------|---------------------------------------------------------------|
 | `main.go`     | Resolve `todo.txt` + `today.txt` paths, parse both, run        |
-| `model.go`    | `Task` / `ScheduleBlock` types, `Model` state, derived views   |
-| `parser.go`   | Non-destructive `todo.txt` **and** `today.txt` parsing         |
+| `model.go`    | `Task` / `ScheduleBlock` types, `Model` state, mutations       |
+| `parser.go`   | Non-destructive `todo.txt` and `today.txt` parsing             |
 | `schedule.go` | Pure clock/duration parsing + chronological sort               |
 | `filter.go`   | Pure derive-tags / filter / sort helpers                       |
 | `persist.go`  | Serialization + atomic writeback for both files                |
-| `update.go`   | `Msg → Model`: nav, mutations, inline editor, scheduler, save  |
-| `view.go`     | `Model → string`: panes, overlays, status footer               |
-| `*_test.go`   | Parser, filter, layout, mutation, persistence, scheduler tests |
+| `update.go`   | `Msg → Model`: nav, mutations, editor, scheduler, sync, save   |
+| `view.go`     | `Model → string`: 4-pane layout, overlays, status footer       |
+| `*_test.go`   | 31 tests across parsing, filtering, layout, mutation, sync     |
 | `todo.txt`    | Sample data for `go run .`                                      |
 
 ## Run
@@ -62,10 +65,13 @@ Paths: `todo.txt` via CLI arg → `$TODO_FILE` → `./todo.txt` → `~/todo.txt`
 ## Keys
 
 ```
-NORMAL    j/k move   Tab / h l focus   enter apply-filter (Filters pane)
-          x done   + / - priority   e edit   n new   s schedule   q quit
+GLOBAL    Tab / Shift+Tab cycle panes   h / l focus left/right   q quit
+TASKS     j/k move   x done   + / - priority   e edit   n new   s schedule
+SCHEDULE  j/k move   x done (syncs todo.txt)   d unschedule
+FILTERS   j/k move   enter apply filter
 EDIT      enter save     esc cancel   ←/→ Home End move   ⌫ / del erase
-SCHEDULE  enter confirm  esc cancel   (start, then end-clock or duration)
+SCHEDULE  enter confirm  esc cancel   (start time, then end-clock or duration)
+ input
 ```
 
 ## Test
@@ -73,6 +79,16 @@ SCHEDULE  enter confirm  esc cancel   (start, then end-clock or duration)
 ```sh
 go test ./...
 ```
+
+## Design invariants (all enforced)
+
+1. **Scheduling is non-destructive to the backlog** — assigning a task to
+   `today.txt` never alters its `todo.txt` line. (`TestScheduleWorkflowWritesTodayOnly`)
+2. **String-matching integrity** — `today.txt` links to tasks by description;
+   editing a description auto-relinks the block. (`TestEditRelinksScheduleBlock`)
+3. **Dual atomic writes** — `todo.txt` and `today.txt` are written
+   independently via temp-file + rename. (`TestScheduleXSyncsTodoNotToday`,
+   `TestScheduleDeleteBlockTouchesTodayOnly`)
 
 ## Note on dependencies (offline / restricted networks)
 
