@@ -1,0 +1,9 @@
+(A) Call the client about API specs +work @phone due:2024-06-20
+(B) 2024-06-01 Write LazyTodo design doc +work @desk
+Draft email to the team @desk
+(C) Review pull requests +work @desk
+Buy milk @errands
+x (D) 2024-06-10 2024-06-08 Set up project repo +work @desk
+x 2024-06-09 Renew domain name @errands
+Plan weekend trip +personal @phone
+(A) Pay electricity bill +personal due:2024-06-18

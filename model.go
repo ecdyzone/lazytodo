@@ -1,12 +1,30 @@
 package main
 
-// model.go holds all application state in a single struct, plus the dummy
-// data used by the Phase 0 scaffold. No file I/O happens yet — every list
-// below is hard-coded so we can verify layout, proportions, borders, focus
-// cycling, and resize behavior in isolation.
+import "time"
 
-// Focus identifies which pane currently receives navigation keys. The order of
-// the constants defines the Tab cycle: Filters -> Tasks -> Schedule -> Details.
+// model.go defines the application state and the Task type. As of Phase 1 the
+// dummy []row data is gone: the Model is populated from a real parsed todo.txt
+// and exposes derived, read-only views (visible tasks, filter rows). No
+// mutations or file writes happen yet — those arrive in Phase 2.
+
+// Task is the parsed representation of one todo.txt line. OriginalLine is always
+// preserved so writebacks stay non-destructive. Zero-value dates (IsZero) mean
+// the field was absent on disk.
+type Task struct {
+	OriginalLine   string
+	LineNumber     int
+	IsCompleted    bool
+	Priority       string // "A".."Z", or "" for none
+	CompletionDate time.Time
+	CreationDate   time.Time
+	Description    string // remaining text; also the future link key to today.txt
+	Projects       []string
+	Contexts       []string
+	Pairs          map[string]string // key:value metadata (due:, pri:, ...)
+}
+
+// Focus identifies which pane receives navigation keys. The constant order
+// defines the Tab cycle: Filters -> Tasks -> Schedule -> Details.
 type Focus int
 
 const (
@@ -14,7 +32,7 @@ const (
 	FocusTasks
 	FocusSchedule
 	FocusDetails
-	focusCount // sentinel: number of focusable panes, used for wrap-around
+	focusCount
 )
 
 func (f Focus) String() string {
@@ -32,110 +50,102 @@ func (f Focus) String() string {
 	}
 }
 
-// row is a single displayable line in a pane. selectable rows can host the
-// cursor; header/divider rows are skipped during j/k navigation. This lets the
-// Filters and Schedule panes interleave section headers ("PROJ", "BACKLOG")
-// with real, navigable entries while keeping the cursor logic uniform.
-type row struct {
-	text       string
+// filterRow is one displayed line in the Filters pane. Divider rows (PROJ/CTX
+// section headers) are non-selectable and skipped by the cursor.
+type filterRow struct {
+	label      string
+	item       FilterItem
 	selectable bool
 }
 
-// Model is the single source of truth for the whole app. Phase 0 only needs a
-// subset of the fields described in the design doc (no parsed Tasks/Schedule
-// types yet), so the panes are populated from the dummy []row slices below.
+// Model is the single source of truth.
 type Model struct {
-	// Terminal dimensions, updated on every tea.WindowSizeMsg.
 	width  int
 	height int
+	ready  bool
 
-	// Which pane has focus.
-	focus Focus
+	todoPath string
 
-	// Per-pane cursor indices (into the corresponding []row slice).
-	filterCursor   int
-	taskCursor     int
-	scheduleCursor int
+	// Parsed source of truth (file order preserved).
+	tasks []Task
 
-	// Dummy content for each pane.
-	filters  []row
-	tasks    []row
-	schedule []row
+	// UI state.
+	focus  Focus
+	active FilterItem // currently applied filter (FilterAll by default)
 
-	// ready becomes true after the first WindowSizeMsg so View doesn't try to
-	// lay out panes with zero width.
-	ready bool
+	filterCursor int // index into filterRows()
+	taskCursor   int // index into visibleTasks()
 }
 
-// initialModel builds the starting state with placeholder data that mirrors the
-// mockup in the design document.
-func initialModel() Model {
+// initialModel builds the starting state from parsed tasks loaded at path.
+func initialModel(path string, tasks []Task) Model {
 	return Model{
-		focus: FocusTasks,
-		filters: []row{
-			{"● All", true},
-			{"", false},
-			{"─ PROJ ─", false},
-			{"○ work", true},
-			{"○ pers", true},
-			{"", false},
-			{"─ CTX ──", false},
-			{"○ desk", true},
-			{"○ phone", true},
-		},
-		tasks: []row{
-			{"(A) Call client      [2]", true},
-			{"(B) Write design doc [2]", true},
-			{"    Draft email      [1]", true},
-			{"  x Buy milk         [1]", true},
-		},
-		schedule: []row{
-			{"08:00 ─ 09:00", false},
-			{"Call client", true},
-			{"", false},
-			{"09:00 ─ 11:00", false},
-			{"Write design doc", true},
-			{"", false},
-			{"── BACKLOG ─────────", false},
-			{"(Unscheduled Tasks)", false},
-		},
+		todoPath: path,
+		tasks:    tasks,
+		focus:    FocusTasks,
+		active:   FilterItem{Kind: FilterAll},
 	}
 }
 
-// cursorFor returns a pointer to the active cursor for the given pane, or nil if
-// the pane has no movable cursor (Details, in Phase 0).
-func (m *Model) cursorFor(f Focus) *int {
-	switch f {
-	case FocusFilters:
-		return &m.filterCursor
-	case FocusTasks:
-		return &m.taskCursor
-	case FocusSchedule:
-		return &m.scheduleCursor
-	default:
-		return nil
-	}
+// visibleTasks returns the tasks currently shown in the Tasks pane: the master
+// list narrowed by the active filter and sorted for display. Recomputed on
+// demand so it always reflects the current filter.
+func (m Model) visibleTasks() []Task {
+	return sortTasks(applyFilter(m.tasks, m.active))
 }
 
-// rowsFor returns the row slice backing the given pane.
-func (m *Model) rowsFor(f Focus) []row {
-	switch f {
-	case FocusFilters:
-		return m.filters
-	case FocusTasks:
-		return m.tasks
-	case FocusSchedule:
-		return m.schedule
-	default:
-		return nil
+// selectedTask returns the task under the Tasks cursor, or (Task{}, false) when
+// the visible list is empty.
+func (m Model) selectedTask() (Task, bool) {
+	vt := m.visibleTasks()
+	if m.taskCursor < 0 || m.taskCursor >= len(vt) {
+		return Task{}, false
 	}
+	return vt[m.taskCursor], true
 }
 
-// selectedTaskText returns the text of the currently highlighted task, used to
-// give the Details pane something live to display.
-func (m *Model) selectedTaskText() string {
-	if m.taskCursor >= 0 && m.taskCursor < len(m.tasks) {
-		return m.tasks[m.taskCursor].text
+// filterRows builds the Filters pane contents from the tags present in the task
+// set: an "All" entry, then a PROJ section, then a CTX section. Sections with no
+// tags are omitted.
+func (m Model) filterRows() []filterRow {
+	rows := []filterRow{
+		{label: "All", item: FilterItem{Kind: FilterAll}, selectable: true},
 	}
-	return ""
+	projects, contexts := deriveTags(m.tasks)
+	if len(projects) > 0 {
+		rows = append(rows, filterRow{label: "─ PROJ ─"})
+		for _, p := range projects {
+			rows = append(rows, filterRow{
+				label: p, item: FilterItem{Kind: FilterProject, Value: p}, selectable: true,
+			})
+		}
+	}
+	if len(contexts) > 0 {
+		rows = append(rows, filterRow{label: "─ CTX ──"})
+		for _, c := range contexts {
+			rows = append(rows, filterRow{
+				label: c, item: FilterItem{Kind: FilterContext, Value: c}, selectable: true,
+			})
+		}
+	}
+	return rows
+}
+
+// clampCursors keeps cursors within the bounds of their (possibly changed)
+// lists — e.g. after applying a filter that shortens the visible task list.
+func (m *Model) clampCursors() {
+	if n := len(m.visibleTasks()); m.taskCursor >= n {
+		m.taskCursor = n - 1
+	}
+	if m.taskCursor < 0 {
+		m.taskCursor = 0
+	}
+
+	rows := m.filterRows()
+	if m.filterCursor >= len(rows) {
+		m.filterCursor = len(rows) - 1
+	}
+	if m.filterCursor < 0 {
+		m.filterCursor = 0
+	}
 }
