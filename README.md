@@ -20,6 +20,10 @@ full design plan, Phases 0–4.
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
+![screenshot](img/screenshot.png)
+
+> Disclaimer: This project is my first time with Go language, the code was written by claude.
+
 ## Features
 
 - **Non-destructive `todo.txt`** — full parser (priority, completion/creation
@@ -96,3 +100,36 @@ Built without access to `proxy.golang.org` / `golang.org`, so `go.mod` uses
 direct GitHub fetching and `replace` directives pointing the `golang.org/x/*`
 packages at their GitHub mirrors. On a normal machine, drop those `replace`
 lines and run `go mod tidy` to restore the canonical module paths.
+
+## First time with go?
+
+Here are some commands to help you:
+
+```bash
+git clone https://github.com/ecdyzone/lazytodo
+cd lazytodo
+go get lazytodo
+go build -o lazytodo .
+go run .
+go test ./...
+```
+
+---
+
+# Next Steps
+
+Features:
+
+- add colors (todotxt syntax)
+- add search bar (fuzzy finder)
+- toggle panel locations (vertically to horizontally stacked)
+- integrate mouse clicks (like lazygit)
+
+Release and docs:
+
+- Release the binary (automate with github actions)
+- Write better README.md
+
+Future:
+
+- send pull request to include this project in <https://github.com/rothgar/awesome-tuis>
